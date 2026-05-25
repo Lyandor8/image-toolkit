@@ -1,0 +1,12 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Claude local settings
+.claude/settings.local.json
+
+# Generated output from image_tool
+*_thumb.*
+*_report.json
+_viewer_*.html

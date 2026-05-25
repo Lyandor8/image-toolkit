@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>📷 综合图片处理工具</title>
+<style>
+  :root {
+    --bg: #0f0f1a;
+    --panel: #1a1a2e;
+    --accent: #e94560;
+    --accent2: #0f3460;
+    --text: #eaeaea;
+    --text2: #a0a0b0;
+    --border: #2a2a4a;
+    --success: #2ecc71;
+    --warning: #f39c12;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 16px 24px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  header h1 {
+    font-size: 22px;
+    background: linear-gradient(135deg, var(--accent), #ff6b6b);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+  .main-container {
+    display: flex;
+    flex: 1;
+    height: calc(100vh - 65px);
+  }
+  /* 左侧面板 */
+  .sidebar {
+    width: 340px;
+    min-width: 340px;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    overflow-y: auto;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  /* 上传区域 */
+  .drop-zone {
+    border: 2px dashed var(--border);
+    border-radius: 12px;
+    padding: 30px;
+    text-align: center;
+    cursor: pointer;
+    transition: all 0.3s;
+    background: rgba(233, 69, 96, 0.03);
+  }
+  .drop-zone:hover, .drop-zone.drag-over {
+    border-color: var(--accent);
+    background: rgba(233, 69, 96, 0.08);
+  }
+  .drop-zone .icon { font-size: 40px; margin-bottom: 8px; }
+  .drop-zone p { color: var(--text2); font-size: 14px; }
+  .drop-zone .browse { color: var(--accent); font-weight: 600; }
+
+  /* 信息面板 */
+  .info-panel {
+    background: rgba(255,255,255,0.03);
+    border-radius: 10px;
+    padding: 16px;
+    border: 1px solid var(--border);
+  }
+  .info-panel h3 {
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--text2);
+    margin-bottom: 12px;
+  }
+  .info-row {
+    display: flex;
+    justify-content: space-between;
+    padding: 6px 0;
+    font-size: 13px;
+    border-bottom: 1px solid rgba(255,255,255,0.04);
+  }
+  .info-row .label { color: var(--text2); }
+  .info-row .value { color: var(--text); font-weight: 500; }
+
+  /* 按钮区 */
+  .btn-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .btn {
+    padding: 10px 16px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: rgba(255,255,255,0.05);
+    color: var(--text);
+    cursor: pointer;
+    font-size: 14px;
+    transition: all 0.2s;
+    text-align: center;
+  }
+  .btn:hover {
+    background: rgba(233, 69, 96, 0.15);
+    border-color: var(--accent);
+  }
+  .btn.accent {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: white;
+  }
+  .btn.accent:hover { background: #d63851; }
+  .btn.small { padding: 6px 12px; font-size: 12px; }
+
+  /* 右侧主区域 */
+  .main-area {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    overflow: hidden;
+  }
+  .tabs {
+    display: flex;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  .tab {
+    padding: 12px 24px;
+    cursor: pointer;
+    font-size: 14px;
+    color: var(--text2);
+    border-bottom: 2px solid transparent;
+    transition: all 0.2s;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+  }
+  .tab-content {
+    flex: 1;
+    overflow: auto;
+    padding: 20px;
+    display: none;
+  }
+  .tab-content.active { display: flex; }
+  /* 预览区 */
+  .preview-container {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    position: relative;
+  }
+  .preview-container img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    border-radius: 8px;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.4);
+  }
+  /* OCR 结果 */
+  .ocr-result {
+    width: 100%;
+    max-width: 800px;
+    margin: 0 auto;
+  }
+  .ocr-result textarea {
+    width: 100%;
+    height: 400px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 16px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-family: 'Consolas', 'Courier New', monospace;
+    resize: vertical;
+  }
+  /* 颜色分析 */
+  .color-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+    gap: 8px;
+  }
+  .color-swatch {
+    border-radius: 8px;
+    padding: 12px 8px;
+    text-align: center;
+    font-size: 11px;
+    border: 1px solid var(--border);
+  }
+  .color-swatch .preview {
+    width: 40px; height: 40px;
+    border-radius: 50%;
+    margin: 0 auto 8px;
+    border: 2px solid rgba(255,255,255,0.3);
+  }
+  /* Canvas 隐藏 */
+  #analyzeCanvas { display: none; }
+  /* 加载动画 */
+  .loading {
+    display: inline-block;
+    width: 20px; height: 20px;
+    border: 2px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.6s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  /* Toast */
+  .toast {
+    position: fixed; bottom: 20px; right: 20px;
+    background: var(--success); color: #000;
+    padding: 12px 20px; border-radius: 8px;
+    font-size: 14px; animation: fadeInUp 0.3s;
+    z-index: 999;
+  }
+  @keyframes fadeInUp {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  /* 响应式 */
+  @media (max-width: 768px) {
+    .main-container { flex-direction: column; }
+    .sidebar { width: 100%; min-width: 100%; max-height: 50vh; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <span style="font-size:28px;">📷</span>
+  <h1>综合图片处理工具</h1>
+  <span style="margin-left:auto;font-size:12px;color:var(--text2);">
+    支持: 查看 · OCR · 颜色分析 · 格式转换 · 缩略图
+  </span>
+</header>
+
+<div class="main-container">
+  <!-- 左侧面板 -->
+  <aside class="sidebar">
+    <!-- 上传区 -->
+    <div class="drop-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
+      <div class="icon">🖼️</div>
+      <p>拖放图片到此处，或 <span class="browse">点击浏览</span></p>
+      <p style="font-size:11px;margin-top:4px;">支持 JPG / PNG / GIF / BMP / WebP / TIFF</p>
+    </div>
+    <input type="file" id="fileInput" accept="image/*" style="display:none" onchange="handleFileSelect(event)">
+
+    <!-- 图片信息 -->
+    <div class="info-panel" id="infoPanel" style="display:none;">
+      <h3>📋 图片信息</h3>
+      <div id="infoContent"></div>
+    </div>
+
+    <!-- 操作按钮 -->
+    <div class="btn-group" id="actionButtons" style="display:none;">
+      <button class="btn accent" onclick="switchTab('preview')">👁️ 查看图片</button>
+      <button class="btn" onclick="runOCR()">📝 提取文字 (OCR)</button>
+      <button class="btn" onclick="runColorAnalysis()">🎨 颜色分析</button>
+      <button class="btn" onclick="downloadAs('png')">💾 导出 PNG</button>
+      <button class="btn" onclick="downloadAs('jpg')">💾 导出 JPG</button>
+      <button class="btn" onclick="generateThumbnail()">📐 生成缩略图 (300px)</button>
+      <button class="btn" onclick="convertToGrayscale()">⚫ 转为灰度图</button>
+    </div>
+  </aside>
+
+  <!-- 右侧主区域 -->
+  <main class="main-area">
+    <div class="tabs">
+      <div class="tab active" data-tab="preview" onclick="switchTab('preview')">👁️ 图片预览</div>
+      <div class="tab" data-tab="ocr" onclick="switchTab('ocr')">📝 OCR 文字</div>
+      <div class="tab" data-tab="colors" onclick="switchTab('colors')">🎨 颜色分析</div>
+      <div class="tab" data-tab="tools" onclick="switchTab('tools')">🔧 工具</div>
+    </div>
+
+    <!-- 预览 -->
+    <div class="tab-content active" id="tab-preview">
+      <div class="preview-container" id="previewContainer">
+        <p style="color:var(--text2);">请先上传一张图片</p>
+      </div>
+    </div>
+
+    <!-- OCR -->
+    <div class="tab-content" id="tab-ocr">
+      <div class="ocr-result">
+        <div style="display:flex;gap:8px;margin-bottom:12px;align-items:center;">
+          <span id="ocrStatus" style="font-size:13px;color:var(--text2);">点击左侧"提取文字"按钮开始</span>
+        </div>
+        <textarea id="ocrText" placeholder="OCR 提取的文字将显示在这里..."></textarea>
+        <button class="btn small" style="margin-top:8px;" onclick="copyOCRText()">📋 复制文字</button>
+      </div>
+    </div>
+
+    <!-- 颜色分析 -->
+    <div class="tab-content" id="tab-colors">
+      <div style="width:100%;max-width:800px;margin:0 auto;">
+        <p id="colorInfo" style="color:var(--text2);margin-bottom:16px;">点击左侧"颜色分析"按钮查看结果</p>
+        <div class="color-grid" id="colorGrid"></div>
+      </div>
+    </div>
+
+    <!-- 工具 -->
+    <div class="tab-content" id="tab-tools">
+      <div style="width:100%;max-width:600px;margin:0 auto;">
+        <h3 style="margin-bottom:16px;">🔧 图片工具</h3>
+
+        <div class="info-panel" style="margin-bottom:12px;">
+          <h3>格式转换</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+            <button class="btn" onclick="downloadAs('png')">导出 PNG</button>
+            <button class="btn" onclick="downloadAs('jpg')">导出 JPG</button>
+            <button class="btn" onclick="downloadAs('webp')">导出 WebP</button>
+            <button class="btn" onclick="downloadAs('bmp')">导出 BMP</button>
+          </div>
+        </div>
+
+        <div class="info-panel" style="margin-bottom:12px;">
+          <h3>缩放尺寸</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+            <button class="btn" onclick="resizeAndDownload(0.5)">50% 缩放</button>
+            <button class="btn" onclick="resizeAndDownload(0.75)">75% 缩放</button>
+            <button class="btn" onclick="generateThumbnail()">缩略图 (300px)</button>
+            <button class="btn" onclick="generateThumbnail(150)">小图标 (150px)</button>
+          </div>
+        </div>
+
+        <div class="info-panel" style="margin-bottom:12px;">
+          <h3>效果</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+            <button class="btn" onclick="convertToGrayscale()">⚫ 灰度图</button>
+            <button class="btn" onclick="flipHorizontal()">↔️ 水平翻转</button>
+            <button class="btn" onclick="flipVertical()">↕️ 垂直翻转</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<canvas id="analyzeCanvas"></canvas>
+
+<!-- Toast -->
+<div id="toast" style="display:none;" class="toast"></div>
+
+<script>
+// ============================================================
+// 全局状态
+// ============================================================
+let currentImage = null;        // Image 元素
+let currentFile = null;        // 原始 File 对象
+let currentDataURL = null;     // base64 Data URL
+
+// ============================================================
+// 文件处理
+// ============================================================
+const dropZone = document.getElementById('dropZone');
+const fileInput = document.getElementById('fileInput');
+
+dropZone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  dropZone.classList.add('drag-over');
+});
+dropZone.addEventListener('dragleave', () => {
+  dropZone.classList.remove('drag-over');
+});
+dropZone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropZone.classList.remove('drag-over');
+  const files = e.dataTransfer.files;
+  if (files.length > 0) loadImage(files[0]);
+});
+fileInput.addEventListener('change', (e) => {
+  if (e.target.files.length > 0) loadImage(e.target.files[0]);
+});
+
+// 粘贴图片支持
+document.addEventListener('paste', (e) => {
+  const items = e.clipboardData.items;
+  for (const item of items) {
+    if (item.type.startsWith('image/')) {
+      loadImage(item.getAsFile());
+      break;
+    }
+  }
+});
+
+function handleFileSelect(event) {
+  if (event.target.files.length > 0) loadImage(event.target.files[0]);
+}
+
+function loadImage(file) {
+  currentFile = file;
+
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    currentDataURL = e.target.result;
+
+    const img = new Image();
+    img.onload = function() {
+      currentImage = img;
+      updateImageInfo(file, img);
+      showPreview(img);
+      showToast(`✅ 已加载: ${file.name}`);
+    };
+    img.src = currentDataURL;
+  };
+  reader.readAsDataURL(file);
+}
+
+// ============================================================
+// 图片信息更新
+// ============================================================
+function updateImageInfo(file, img) {
+  document.getElementById('infoPanel').style.display = 'block';
+  document.getElementById('actionButtons').style.display = 'flex';
+
+  const sizeKB = (file.size / 1024).toFixed(1);
+  const sizeMB = (file.size / 1024 / 1024).toFixed(2);
+  const sizeStr = file.size > 1024 * 1024 ? `${sizeMB} MB` : `${sizeKB} KB`;
+  const aspectRatio = (img.naturalWidth / img.naturalHeight).toFixed(2);
+  
+  // 判断类型
+  const ext = file.name.split('.').pop().toLowerCase();
+  const formatMap = { jpg: 'JPEG', jpeg: 'JPEG', png: 'PNG', gif: 'GIF', bmp: 'BMP', webp: 'WebP', tiff: 'TIFF', ico: 'ICO' };
+  const format = formatMap[ext] || ext.toUpperCase();
+
+  document.getElementById('infoContent').innerHTML = `
+    <div class="info-row"><span class="label">文件名</span><span class="value">${file.name}</span></div>
+    <div class="info-row"><span class="label">文件大小</span><span class="value">${sizeStr}</span></div>
+    <div class="info-row"><span class="label">格式</span><span class="value">${format}</span></div>
+    <div class="info-row"><span class="label">尺寸</span><span class="value">${img.naturalWidth} × ${img.naturalHeight} px</span></div>
+    <div class="info-row"><span class="label">宽高比</span><span class="value">${aspectRatio}</span></div>
+    <div class="info-row"><span class="label">总像素</span><span class="value">${(img.naturalWidth * img.naturalHeight / 1e6).toFixed(2)} MP</span></div>
+  `;
+}
+
+// ============================================================
+// 标签切换
+// ============================================================
+function switchTab(tabName) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+
+  const tabEl = document.querySelector(`[data-tab="${tabName}"]`);
+  if (tabEl) tabEl.classList.add('active');
+  const contentEl = document.getElementById(`tab-${tabName}`);
+  if (contentEl) contentEl.classList.add('active');
+}
+
+// ============================================================
+// 预览
+// ============================================================
+function showPreview(img) {
+  const container = document.getElementById('previewContainer');
+  container.innerHTML = `<img src="${img.src}" alt="预览图片">`;
+  switchTab('preview');
+}
+
+// ============================================================
+// OCR - 使用 Tesseract.js (CDN)
+// ============================================================
+async function runOCR() {
+  if (!currentImage) {
+    showToast('⚠️ 请先上传图片');
+    return;
+  }
+
+  switchTab('ocr');
+  const statusEl = document.getElementById('ocrStatus');
+  const textarea = document.getElementById('ocrText');
+  textarea.value = '';
+  statusEl.innerHTML = '<span class="loading"></span> 正在加载 OCR 引擎 (Tesseract.js)...';
+
+  try {
+    // 动态加载 Tesseract.js
+    if (typeof Tesseract === 'undefined') {
+      statusEl.textContent = '正在下载 OCR 引擎...';
+      await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js');
+    }
+
+    statusEl.textContent = '🔍 正在识别文字（中英文）...';
+
+    const { data: { text } } = await Tesseract.recognize(
+      currentImage,
+      'chi_sim+eng',
+      {
+        logger: (m) => {
+          if (m.status === 'recognizing text') {
+            const pct = Math.round(m.progress * 100);
+            statusEl.textContent = `🔍 识别中... ${pct}%`;
+          }
+        }
+      }
+    );
+
+    const trimmed = text.trim();
+    if (trimmed) {
+      textarea.value = trimmed;
+      statusEl.textContent = `✅ 识别完成，共 ${trimmed.length} 个字符`;
+    } else {
+      textarea.value = '(未检测到文字)';
+      statusEl.textContent = '⚠️ 未在图片中检测到文字';
+    }
+  } catch (err) {
+    statusEl.textContent = `❌ OCR 失败: ${err.message}`;
+    console.error('OCR Error:', err);
+  }
+}
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error(`Failed to load: ${src}`));
+    document.head.appendChild(script);
+  });
+}
+
+function copyOCRText() {
+  const textarea = document.getElementById('ocrText');
+  navigator.clipboard.writeText(textarea.value).then(() => {
+    showToast('✅ 文字已复制到剪贴板');
+  });
+}
+
+// ============================================================
+// 颜色分析
+// ============================================================
+function runColorAnalysis() {
+  if (!currentImage) {
+    showToast('⚠️ 请先上传图片');
+    return;
+  }
+
+  switchTab('colors');
+  const canvas = document.getElementById('analyzeCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // 缩小分析以提高性能
+  const maxDim = 200;
+  let w = currentImage.naturalWidth;
+  let h = currentImage.naturalHeight;
+  if (w > maxDim || h > maxDim) {
+    const ratio = Math.min(maxDim / w, maxDim / h);
+    w = Math.round(w * ratio);
+    h = Math.round(h * ratio);
+  }
+  canvas.width = w;
+  canvas.height = h;
+  ctx.drawImage(currentImage, 0, 0, w, h);
+
+  const imageData = ctx.getImageData(0, 0, w, h).data;
+  
+  // 量化颜色
+  const colorMap = new Map();
+  for (let i = 0; i < imageData.length; i += 4) {
+    const r = Math.round(imageData[i] / 32) * 32 + 16;
+    const g = Math.round(imageData[i + 1] / 32) * 32 + 16;
+    const b = Math.round(imageData[i + 2] / 32) * 32 + 16;
+    const key = `${r},${g},${b}`;
+    colorMap.set(key, (colorMap.get(key) || 0) + 1);
+  }
+
+  // 排序取前20
+  const sorted = [...colorMap.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 20);
+
+  const totalPixels = w * h;
+  const colorGrid = document.getElementById('colorGrid');
+  colorGrid.innerHTML = '';
+
+  sorted.forEach(([key, count]) => {
+    const [r, g, b] = key.split(',').map(Number);
+    const hex = `#${r.toString(16).padStart(2,'0')}${g.toString(16).padStart(2,'0')}${b.toString(16).padStart(2,'0')}`;
+    const pct = (count / totalPixels * 100).toFixed(1);
+    
+    // 判断文字颜色
+    const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+    const textColor = brightness > 128 ? '#000' : '#fff';
+
+    colorGrid.innerHTML += `
+      <div class="color-swatch" style="background:${hex};color:${textColor};">
+        <div class="preview" style="background:${hex};box-shadow:0 0 0 2px ${textColor === '#000' ? 'rgba(0,0,0,0.3)' : 'rgba(255,255,255,0.3)'};"></div>
+        <strong>${hex}</strong><br>
+        ${pct}%
+      </div>
+    `;
+  });
+
+  document.getElementById('colorInfo').textContent = `🎨 分析了 ${totalPixels.toLocaleString()} 个像素，显示前 ${sorted.length} 种主要颜色`;
+}
+
+// ============================================================
+// 格式转换 & 下载
+// ============================================================
+function getCanvasWithImage() {
+  const canvas = document.createElement('canvas');
+  canvas.width = currentImage.naturalWidth;
+  canvas.height = currentImage.naturalHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(currentImage, 0, 0);
+  return canvas;
+}
+
+function downloadAs(format) {
+  if (!currentImage) {
+    showToast('⚠️ 请先上传图片');
+    return;
+  }
+
+  const canvas = getCanvasWithImage();
+  const mimeMap = {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+    bmp: 'image/bmp',
+  };
+
+  const mime = mimeMap[format] || 'image/png';
+  const quality = format === 'jpg' || format === 'jpeg' ? 0.92 : undefined;
+  
+  canvas.toBlob((blob) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const baseName = currentFile.name.replace(/\.[^.]+$/, '');
+    a.href = url;
+    a.download = `${baseName}_converted.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`✅ 已导出为 ${format.toUpperCase()} 格式`);
+  }, mime, quality);
+}
+
+function generateThumbnail(maxSize = 300) {
+  if (!currentImage) {
+    showToast('⚠️ 请先上传图片');
+    return;
+  }
+
+  const canvas = document.createElement('canvas');
+  let w = currentImage.naturalWidth;
+  let h = currentImage.naturalHeight;
+  
+  if (w > maxSize || h > maxSize) {
+    const ratio = Math.min(maxSize / w, maxSize / h);
+    w = Math.round(w * ratio);
+    h = Math.round(h * ratio);
+  }
+
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(currentImage, 0, 0, w, h);
+
+  canvas.toBlob((blob) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const baseName = currentFile.name.replace(/\.[^.]+$/, '');
+    a.href = url;
+    a.download = `${baseName}_thumb_${w}x${h}.png`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`✅ 缩略图已生成: ${w}×${h}`);
+  }, 'image/png');
+}
+
+function resizeAndDownload(scale) {
+  if (!currentImage) {
+    showToast('⚠️ 请先上传图片');
+    return;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(currentImage.naturalWidth * scale);
+  canvas.height = Math.round(currentImage.naturalHeight * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(currentImage, 0, 0, canvas.width, canvas.height);
+
+  canvas.toBlob((blob) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const baseName = currentFile.name.replace(/\.[^.]+$/, '');
+    a.href = url;
+    a.download = `${baseName}_${Math.round(scale * 100)}pct.png`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`✅ 已导出 ${Math.round(scale * 100)}% 缩放版本`);
+  }, 'image/png');
+}
+
+function convertToGrayscale() {
+  if (!currentImage) {
+    showToast('⚠️ 请先上传图片');
+    return;
+  }
+
+  const canvas = getCanvasWithImage();
+  const ctx = canvas.getContext('2d');
+  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const data = imageData.data;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const gray = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+    data[i] = data[i + 1] = data[i + 2] = gray;
+  }
+  ctx.putImageData(imageData, 0, 0);
+
+  canvas.toBlob((blob) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const baseName = currentFile.name.replace(/\.[^.]+$/, '');
+    a.href = url;
+    a.download = `${baseName}_grayscale.png`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('✅ 灰度图已导出');
+  }, 'image/png');
+}
+
+function flipHorizontal() {
+  if (!currentImage) { showToast('⚠️ 请先上传图片'); return; }
+  const canvas = getCanvasWithImage();
+  const ctx = canvas.getContext('2d');
+  ctx.translate(canvas.width, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(currentImage, 0, 0);
+  ctx.setTransform(1, 0, 0, 1, 0, 0); // reset
+
+  canvas.toBlob((blob) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const baseName = currentFile.name.replace(/\.[^.]+$/, '');
+    a.href = url;
+    a.download = `${baseName}_flipH.png`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('✅ 水平翻转已导出');
+  }, 'image/png');
+}
+
+function flipVertical() {
+  if (!currentImage) { showToast('⚠️ 请先上传图片'); return; }
+  const canvas = getCanvasWithImage();
+  const ctx = canvas.getContext('2d');
+  ctx.translate(0, canvas.height);
+  ctx.scale(1, -1);
+  ctx.drawImage(currentImage, 0, 0);
+  ctx.setTransform(1, 0, 0, 1, 0, 0); // reset
+
+  canvas.toBlob((blob) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const baseName = currentFile.name.replace(/\.[^.]+$/, '');
+    a.href = url;
+    a.download = `${baseName}_flipV.png`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('✅ 垂直翻转已导出');
+  }, 'image/png');
+}
+
+// ============================================================
+// Toast 提示
+// ============================================================
+function showToast(msg) {
+  const toast = document.getElementById('toast');
+  toast.textContent = msg;
+  toast.style.display = 'block';
+  toast.style.animation = 'none';
+  toast.offsetHeight; // reflow
+  toast.style.animation = 'fadeInUp 0.3s';
+  clearTimeout(toast._timeout);
+  toast._timeout = setTimeout(() => {
+    toast.style.display = 'none';
+  }, 2500);
+}
+
+// ============================================================
+// 键盘快捷键
+// ============================================================
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey) {
+    switch (e.key.toLowerCase()) {
+      case 'o':
+        e.preventDefault();
+        fileInput.click();
+        break;
+      case 's':
+        e.preventDefault();
+        downloadAs('png');
+        break;
+    }
+  }
+});
+
+console.log('📷 综合图片处理工具已就绪');
+console.log('  快捷键: Ctrl+O 打开图片 | Ctrl+S 导出PNG');
+console.log('  支持拖放、粘贴、浏览三种方式加载图片');
+</script>
+
+</body>
+</html>
