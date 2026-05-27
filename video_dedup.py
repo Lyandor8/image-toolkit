@@ -251,8 +251,19 @@ class FaceProcessor:
 # ---- 2. 品牌处理器 (YOLO ONNX, 可选) ----
 class BrandProcessor:
     YOLO_URL = "https://github.com/ultralytics/yolov5/releases/download/v7.0/yolov5n.onnx"
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+            cls._instance._initialized = False
+        return cls._instance
 
     def __init__(self):
+        if self._initialized:
+            return
+        self._initialized = True
+
         m = model_dir()
         self.model_path = os.path.join(m, "yolov5n.onnx")
 
@@ -267,10 +278,27 @@ class BrandProcessor:
             self.net = cv2.dnn.readNetFromONNX(
                 self.model_path.encode("mbcs")
             )
-            self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
-            self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
             self.input_size = (640, 640)
-            print("  [品牌检测] YOLOv5n 已加载")
+
+            # 自动检测 GPU 后端（CUDA > CPU；跳过 OpenCL 因 AMD 驱动兼容性问题）
+            backend_targets = [
+                ("CUDA", cv2.dnn.DNN_BACKEND_CUDA, cv2.dnn.DNN_TARGET_CUDA),
+                ("CPU", cv2.dnn.DNN_BACKEND_OPENCV, cv2.dnn.DNN_TARGET_CPU),
+            ]
+            chosen = "CPU"
+            for name, backend, target in backend_targets:
+                self.net.setPreferableBackend(backend)
+                self.net.setPreferableTarget(target)
+                try:
+                    # 使用实际尺寸的随机数据测试（比全零更能暴露 OpenCL 编译问题）
+                    dummy = np.random.randn(1, 3, *self.input_size).astype(np.float32) * 0.1
+                    self.net.setInput(dummy)
+                    self.net.forward()
+                    chosen = name
+                    break
+                except Exception:
+                    continue
+            print(f"  [品牌检测] YOLOv5n 已加载 ({chosen})")
         except Exception as e:
             print(f"  [品牌检测] 加载失败: {e}")
             self.net = None
@@ -284,7 +312,13 @@ class BrandProcessor:
             frame, 1 / 255.0, self.input_size, swapRB=True, crop=False
         )
         self.net.setInput(blob)
-        outs = self.net.forward()
+        try:
+            outs = self.net.forward()
+        except Exception:
+            # GPU 推理失败（如 OpenCL 驱动不兼容），自动回退 CPU
+            self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+            self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+            outs = self.net.forward()
 
         if isinstance(outs, (list, tuple)):
             outs = outs[0]
@@ -292,25 +326,44 @@ class BrandProcessor:
         if outs.ndim == 1:
             return []
 
-        # YOLOv5 输出: (25200, 85) -> [cx, cy, w, h, obj_conf, cls0..cls79]
-        brands = []
-        for det in outs:
-            cx, cy, bw, bh = det[:4]
-            obj_conf = float(det[4])
-            class_scores = det[5:]
-            cls = int(np.argmax(class_scores))
-            cls_conf = float(class_scores[cls])
-            conf = obj_conf * cls_conf
-            if conf < BRAND_CONF or cls not in BRAND_IDS:
-                continue
+        # 过滤包含 NaN/Inf 的行（部分 ONNX 运行时可能产生无效值）
+        outs = outs[np.isfinite(outs).all(axis=1)]
+        if outs.shape[0] == 0:
+            return []
 
-            x1 = int((cx - bw / 2) * w / self.input_size[0])
-            y1 = int((cy - bh / 2) * h / self.input_size[1])
-            x2 = int((cx + bw / 2) * w / self.input_size[0])
-            y2 = int((cy + bh / 2) * h / self.input_size[1])
-            x1, y1, x2, y2 = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
-            if x2 > x1 and y2 > y1:
-                brands.append((x1, y1, x2, y2, BRAND_IDS[cls], conf))
+        # 向量化后处理：剩余候选框 -> Numpy 批量过滤
+        obj_conf = outs[:, 4]
+        class_scores = outs[:, 5:]
+        best_cls = class_scores.argmax(axis=1)
+        with np.errstate(over='ignore', invalid='ignore'):
+            conf = obj_conf * class_scores.max(axis=1)
+            conf = np.nan_to_num(conf, nan=0.0, posinf=0.0, neginf=0.0)
+
+        brand_cls_list = list(BRAND_IDS.keys())
+        mask = (conf >= BRAND_CONF) & np.isin(best_cls, brand_cls_list)
+        indices = np.where(mask)[0]
+        if len(indices) == 0:
+            return []
+
+        dets = outs[indices]
+        cx_vals = dets[:, 0]
+        cy_vals = dets[:, 1]
+        bw_vals = dets[:, 2]
+        bh_vals = dets[:, 3]
+
+        scale_x = w / self.input_size[0]
+        scale_y = h / self.input_size[1]
+        with np.errstate(invalid='ignore'):
+            x1 = np.clip(((cx_vals - bw_vals / 2) * scale_x), 0, w).astype(int)
+            y1 = np.clip(((cy_vals - bh_vals / 2) * scale_y), 0, h).astype(int)
+            x2 = np.clip(((cx_vals + bw_vals / 2) * scale_x), 0, w).astype(int)
+            y2 = np.clip(((cy_vals + bh_vals / 2) * scale_y), 0, h).astype(int)
+
+        brands = []
+        for i in range(len(indices)):
+            if x2[i] > x1[i] and y2[i] > y1[i]:
+                brands.append((int(x1[i]), int(y1[i]), int(x2[i]), int(y2[i]),
+                              BRAND_IDS[int(best_cls[indices[i]])], float(conf[indices[i]])))
         return self._nms(brands)
 
     def _nms(self, boxes):
@@ -430,6 +483,9 @@ class Analyzer:
         if verbose:
             print(f"\r  [完成] {scanned}帧 用时{dt:.1f}s ({scanned/dt:.0f}帧/s){speedup}")
 
+        # 构建人脸区间（用于渲染阶段跳过无人脸的帧）
+        face_intervals = self._build_intervals(labels, key=lambda t: t[1], margin=sample / self.fps)
+
         good, bad = self._segments(labels)
         return good, bad, {
             "total": dur,
@@ -440,7 +496,32 @@ class Analyzer:
             "n_good": len(good), "n_bad": len(bad),
             "scanned": scanned, "time": dt,
             "rate": scanned / dt if dt > 0 else 0,
+            "face_intervals": face_intervals,
         }
+
+    @staticmethod
+    def _build_intervals(labels, key, margin=0.0):
+        """从标签列表中构建区间（连续相同 key 的帧合并为一个区间）"""
+        intervals = []
+        in_interval = False
+        start = 0.0
+        sample_each = margin  # 每个采样点的覆盖半径
+        for i, (ts, *rest) in enumerate(labels):
+            nxt = labels[i + 1][0] if i + 1 < len(labels) else None
+            if key((ts, *rest)):
+                if not in_interval:
+                    start = max(0, ts - sample_each)
+                    in_interval = True
+            else:
+                if in_interval:
+                    end = ts + sample_each
+                    if nxt is not None:
+                        end = min(end, nxt)
+                    intervals.append((start, end))
+                    in_interval = False
+        if in_interval:
+            intervals.append((start, labels[-1][0] + sample_each * 2))
+        return intervals
 
     def _segments(self, labels):
         good, bad = [], []
@@ -821,12 +902,23 @@ class MashupGenerator:
                         continue
 
                 src_dur = source_clip.duration
+                # 从分析结果获取人脸区间（None=无分析数据需保守打码, []=确无人脸可跳过）
+                src_face_intervals = None
+                if blur_faces and src_path in self.stats:
+                    src_face_intervals = self.stats[src_path].get('face_intervals', None)
                 for plan_idx, seg in segs:
                     s, e = max(0, seg['start']), min(seg['end'], src_dur - 0.02)
                     if e <= s + 0.05:
                         continue
+                    # 检查子片段是否与人脸区间有重叠
+                    if src_face_intervals is None:
+                        seg_has_face = True   # 无分析数据，保守打码
+                    elif not src_face_intervals:
+                        seg_has_face = False  # 确无人脸，跳过
+                    else:
+                        seg_has_face = any(s < fe and e > fs for fs, fe in src_face_intervals)
                     c = source_clip.subclipped(s, e)
-                    c = c.image_transform(self._make_normalizer(blur_faces))
+                    c = c.image_transform(self._make_normalizer(seg_has_face))
                     indexed_clips[plan_idx] = c
 
             clips = [indexed_clips[i] for i in sorted(indexed_clips.keys())]
@@ -869,12 +961,15 @@ class MashupGenerator:
         face_proc = self.face_proc
         target_size = self.target_size
 
-        def _normalize(frame):
-            bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-            if blur_faces and face_proc:
+        if blur_faces and face_proc:
+            def _normalize(frame):
+                bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
                 bgr, _ = face_proc.blur(bgr)
-            bgr = cv2.resize(bgr, target_size, interpolation=cv2.INTER_CUBIC)
-            return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                bgr = cv2.resize(bgr, target_size, interpolation=cv2.INTER_LINEAR)
+                return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        else:
+            def _normalize(frame):
+                return cv2.resize(frame, target_size, interpolation=cv2.INTER_LINEAR)
 
         return _normalize
 
@@ -938,10 +1033,8 @@ def render_video(path, keep, output, face_proc=None, carousel_dir=None,
         return cv2.cvtColor(blurred, cv2.COLOR_BGR2RGB)
 
     def _normalize(frame):
-        """归一化帧: resize 到 target_size"""
-        bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-        bgr = cv2.resize(bgr, target_size, interpolation=cv2.INTER_CUBIC)
-        return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        """归一化帧: resize 到 target_size（直接在 RGB 空间 resize，避免不必要的色域转换）"""
+        return cv2.resize(frame, target_size, interpolation=cv2.INTER_LINEAR)
 
     print(f"  [拼接] {len(keep)} 个片段" + (" + 人脸模糊" if face_proc else ""))
     video = VideoFileClip(path)
@@ -987,7 +1080,7 @@ def render_video(path, keep, output, face_proc=None, carousel_dir=None,
 
 # ---- 6. 轮播 (moviepy VideoClip + Ken Burns 缓慢缩放) ----
 def make_carousel(img_dir, target_size=None, target_fps=None, audio_path=None):
-    """使用 moviepy 生成稳定的图片轮播
+    """使用 moviepy 生成图片轮播（Ken Burns 特效），支持 MP4 文件缓存
 
     Args:
         img_dir: 图片目录
@@ -995,6 +1088,7 @@ def make_carousel(img_dir, target_size=None, target_fps=None, audio_path=None):
         target_fps: 目标帧率，默认 CAROUSEL_FPS
     """
     import tempfile
+    import hashlib
 
     exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
     files = sorted([
@@ -1005,9 +1099,39 @@ def make_carousel(img_dir, target_size=None, target_fps=None, audio_path=None):
         W, H = target_size or CAROUSEL_SIZE
         return ColorClip(size=(W, H), color=(30, 30, 50), duration=3)
 
-    random.shuffle(files)
     W, H = target_size or CAROUSEL_SIZE
     fps = target_fps or CAROUSEL_FPS
+
+    # —— MP4 文件缓存：基于图片目录内容 + 参数生成缓存键 ——
+    cache_bits = []
+    for fp in files:
+        st = os.stat(fp)
+        cache_bits.append(f"{Path(fp).name}:{st.st_mtime}:{st.st_size}")
+    cache_bits.append(f"secs{CAROUSEL_SECS}")
+    cache_bits.append(f"size{W}x{H}")
+    cache_bits.append(f"fps{fps}")
+    if audio_path and os.path.isfile(audio_path):
+        st = os.stat(audio_path)
+        cache_bits.append(f"audio:{audio_path}:{st.st_mtime}:{st.st_size}")
+    elif audio_path and os.path.isdir(audio_path):
+        afiles = sorted([f for f in os.listdir(audio_path)
+                        if Path(f).suffix.lower() in {'.mp3','.wav','.aac','.m4a','.flac','.ogg','.wma'}])
+        for af in afiles:
+            ap = os.path.join(audio_path, af)
+            st = os.stat(ap)
+            cache_bits.append(f"audio:{af}:{st.st_mtime}:{st.st_size}")
+    cache_key = hashlib.md5("|".join(cache_bits).encode()).hexdigest()[:12]
+    cache_path = os.path.join(model_dir(), f"carousel_{cache_key}.mp4")
+
+    if os.path.exists(cache_path):
+        try:
+            cached = VideoFileClip(cache_path)
+            print(f"  [轮播] 命中MP4缓存: {cache_key} ({cached.duration:.0f}s)")
+            return cached
+        except Exception:
+            os.remove(cache_path)
+
+    random.shuffle(files)
 
     # 计算每段时长
     seg_durs = []
@@ -1169,7 +1293,22 @@ def make_carousel(img_dir, target_size=None, target_fps=None, audio_path=None):
         elif not os.path.isdir(audio_path):
             print(f"  [轮播音频] 文件不存在: {audio_path}")
 
-    return carousel
+    # —— 写入 MP4 缓存（首次生成后缓存，后续直接 VideoFileClip 读取） ——
+    try:
+        hw_codec, _ = _encoder_args(use_hw=True)
+        if hw_codec:
+            _hw_write_videofile(carousel, cache_path, fps=fps, codec=hw_codec, bitrate="10M")
+        else:
+            carousel.write_videofile(cache_path, fps=fps, logger=None, preset="medium", threads=4)
+        print(f"  [轮播] MP4缓存已写入: {cache_key}")
+        # 返回缓存的 VideoFileClip（后续编码直接ffmpeg解码，无需Python逐帧回调）
+        cached = VideoFileClip(cache_path)
+        return cached
+    except Exception as e:
+        print(f"  [轮播] 缓存写入失败: {e}")
+        if os.path.exists(cache_path):
+            os.remove(cache_path)
+        return carousel
 
 
 # ---- 6.5 剪映草稿导出 ----
