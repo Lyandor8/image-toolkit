@@ -13,7 +13,7 @@
   python video_dedup.py input.mp4 --dry-run    # 仅分析
 """
 
-import sys, os, time, random, argparse, urllib.request
+import sys, os, time, random, argparse, urllib.request, threading
 from pathlib import Path
 from collections import deque, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -251,56 +251,62 @@ class FaceProcessor:
 # ---- 2. 品牌处理器 (YOLO ONNX, 可选) ----
 class BrandProcessor:
     YOLO_URL = "https://github.com/ultralytics/yolov5/releases/download/v7.0/yolov5n.onnx"
-    _instance = None
-
-    def __new__(cls):
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._initialized = False
-        return cls._instance
+    _model_path = None
+    _backend = None       # 类级缓存：最佳后端
+    _target = None        # 类级缓存：最佳目标
+    _detect_lock = None   # 类级锁：GPU 检测只执行一次
 
     def __init__(self):
-        if self._initialized:
-            return
-        self._initialized = True
+        # 首次初始化：确定模型路径和最佳后端（类级共享）
+        if BrandProcessor._detect_lock is None:
+            BrandProcessor._detect_lock = threading.Lock()
 
-        m = model_dir()
-        self.model_path = os.path.join(m, "yolov5n.onnx")
+        with BrandProcessor._detect_lock:
+            if BrandProcessor._model_path is None:
+                m = model_dir()
+                BrandProcessor._model_path = os.path.join(m, "yolov5n.onnx")
 
-        if not os.path.exists(self.model_path):
-            print("  [提示] YOLOv5 模型未下载，品牌检测不可用")
-            print(f"  手动下载: {self.YOLO_URL}")
-            print(f"  放到: {self.model_path}")
-            self.net = None
-            return
+                if not os.path.exists(BrandProcessor._model_path):
+                    print("  [提示] YOLOv5 模型未下载，品牌检测不可用")
+                    print(f"  手动下载: {self.YOLO_URL}")
+                    print(f"  放到: {BrandProcessor._model_path}")
+                    BrandProcessor._backend = cv2.dnn.DNN_BACKEND_OPENCV
+                    BrandProcessor._target = cv2.dnn.DNN_TARGET_CPU
+                    self.net = None
+                    return
 
-        try:
-            self.net = cv2.dnn.readNetFromONNX(
-                self.model_path.encode("mbcs")
-            )
-            self.input_size = (640, 640)
+                # 首次：探测最佳后端（仅执行一次）
+                probe = cv2.dnn.readNetFromONNX(BrandProcessor._model_path.encode("mbcs"))
+                backend_targets = [
+                    ("CUDA", cv2.dnn.DNN_BACKEND_CUDA, cv2.dnn.DNN_TARGET_CUDA),
+                    ("CPU", cv2.dnn.DNN_BACKEND_OPENCV, cv2.dnn.DNN_TARGET_CPU),
+                ]
+                for name, backend, target in backend_targets:
+                    probe.setPreferableBackend(backend)
+                    probe.setPreferableTarget(target)
+                    try:
+                        dummy = np.random.randn(1, 3, 640, 640).astype(np.float32) * 0.1
+                        probe.setInput(dummy)
+                        probe.forward()
+                        BrandProcessor._backend = backend
+                        BrandProcessor._target = target
+                        print(f"  [品牌检测] YOLOv5n 已加载 ({name})")
+                        break
+                    except Exception:
+                        continue
 
-            # 自动检测 GPU 后端（CUDA > CPU；跳过 OpenCL 因 AMD 驱动兼容性问题）
-            backend_targets = [
-                ("CUDA", cv2.dnn.DNN_BACKEND_CUDA, cv2.dnn.DNN_TARGET_CUDA),
-                ("CPU", cv2.dnn.DNN_BACKEND_OPENCV, cv2.dnn.DNN_TARGET_CPU),
-            ]
-            chosen = "CPU"
-            for name, backend, target in backend_targets:
-                self.net.setPreferableBackend(backend)
-                self.net.setPreferableTarget(target)
-                try:
-                    # 使用实际尺寸的随机数据测试（比全零更能暴露 OpenCL 编译问题）
-                    dummy = np.random.randn(1, 3, *self.input_size).astype(np.float32) * 0.1
-                    self.net.setInput(dummy)
-                    self.net.forward()
-                    chosen = name
-                    break
-                except Exception:
-                    continue
-            print(f"  [品牌检测] YOLOv5n 已加载 ({chosen})")
-        except Exception as e:
-            print(f"  [品牌检测] 加载失败: {e}")
+        # 每个实例加载自己的 Net（线程安全，每线程独立推理）
+        self.model_path = BrandProcessor._model_path
+        self.input_size = (640, 640)
+        if BrandProcessor._backend is not None:
+            try:
+                self.net = cv2.dnn.readNetFromONNX(self.model_path.encode("mbcs"))
+                self.net.setPreferableBackend(BrandProcessor._backend)
+                self.net.setPreferableTarget(BrandProcessor._target)
+            except Exception as e:
+                print(f"  [品牌检测] 加载失败: {e}")
+                self.net = None
+        else:
             self.net = None
 
     def detect(self, frame):
