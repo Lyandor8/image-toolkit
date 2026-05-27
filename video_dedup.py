@@ -1210,12 +1210,26 @@ def _register_capcut_draft(draft_name, draft_path, root_meta_path):
     import uuid as _uuid
     import time as _time
 
-    if not root_meta_path or not os.path.exists(root_meta_path):
-        return
+    # 如果 root_meta_path 为 None，使用默认的索引目录
+    if not root_meta_path:
+        index_dir = os.path.join(
+            os.environ.get("LOCALAPPDATA", ""),
+            r"JianyingPro\User Data\Projects\com.lveditor.draft"
+        )
+        os.makedirs(index_dir, exist_ok=True)
+        root_meta_path = os.path.join(index_dir, "root_meta_info.json")
+
+    # 读取或创建 root_meta
+    if os.path.exists(root_meta_path):
+        try:
+            with open(root_meta_path, "r", encoding="utf-8") as f:
+                meta = _json.load(f)
+        except Exception:
+            meta = {"all_draft_store": []}
+    else:
+        meta = {"all_draft_store": []}
 
     try:
-        with open(root_meta_path, "r", encoding="utf-8") as f:
-            meta = _json.load(f)
 
         now_us = int(_time.time() * 1_000_000)
         draft_root = str(Path(os.path.dirname(draft_path)))
@@ -1266,10 +1280,10 @@ def _register_capcut_draft(draft_name, draft_path, root_meta_path):
 
 
 def export_to_capcut(video_path, draft_name=None):
-    """将处理后的视频导出为剪映草稿"""
+    """将处理后的视频导出为剪映草稿（含视频+音频轨道）"""
     try:
-        from pyJianYingDraft import DraftFolder, trange, VideoMaterial
-        from pyJianYingDraft import VideoSegment, TrackType
+        from pyJianYingDraft import DraftFolder, trange, VideoMaterial, AudioMaterial
+        from pyJianYingDraft import VideoSegment, AudioSegment, TrackType
     except ImportError:
         print("  [剪映] pyJianYingDraft 未安装，跳过导出")
         print("  安装: pip install pyJianYingDraft")
@@ -1290,33 +1304,49 @@ def export_to_capcut(video_path, draft_name=None):
         return None
 
     try:
+        from moviepy import config
+        import subprocess as sp
+
         draft_root, root_meta_path = _get_capcut_draft_root()
         os.makedirs(draft_root, exist_ok=True)
 
         folder = DraftFolder(draft_root)
         script = folder.create_draft(draft_name, width, height, int(fps), allow_replace=True)
+        draft_path = os.path.join(draft_root, draft_name)
 
-        # 添加视频素材和片段（VideoMaterial 自动包含音轨）
+        # 从视频提取音频到草稿文件夹
+        audio_path = os.path.join(draft_path, "audio.wav")
+        sp.run(
+            [config.FFMPEG_BINARY, "-y", "-i", video_path,
+             "-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2",
+             audio_path],
+            capture_output=True, timeout=30,
+        )
+
+        # 添加视频
         video_mat = VideoMaterial(video_path)
         script.add_material(video_mat)
-
         script.add_track(TrackType.video, "视频")
-        video_seg = VideoSegment(
-            video_mat,
-            target_timerange=trange(0, video_mat.duration),
-        )
-        script.add_segment(video_seg, "视频")
+        script.add_segment(VideoSegment(video_mat, target_timerange=trange(0, video_mat.duration)), "视频")
+
+        # 添加音频（如果有）
+        if os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
+            audio_mat = AudioMaterial(audio_path)
+            script.add_material(audio_mat)
+            script.add_track(TrackType.audio, "音频")
+            script.add_segment(AudioSegment(audio_mat, target_timerange=trange(0, audio_mat.duration)), "音频")
 
         script.save()
 
         # 注册到剪映的草稿索引
-        draft_path = os.path.join(draft_root, draft_name)
         _register_capcut_draft(draft_name, draft_path, root_meta_path)
 
         print(f"  [剪映] 已导出草稿: {draft_name}")
         return draft_name
     except Exception as e:
         print(f"  [剪映] 导出失败: {e}")
+        import traceback
+        traceback.print_exc()
         return None
 
 
