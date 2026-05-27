@@ -10,3 +10,9 @@ __pycache__/
 *_thumb.*
 *_report.json
 _viewer_*.html
+
+# Video dedup models (auto-downloaded)
+models/
+
+# Processed video output
+*_processed.*
